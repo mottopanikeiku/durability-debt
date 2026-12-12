@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="412" viewBox="0 0 800 412" role="img" aria-labelledby="title description">
+  <title id="title">Three striped crash steps, one bad recovery</title>
+  <desc id="description">If the producer flushes the source at step 6, a crash at step 5 can leave source 0 and manifest 1. If it flushes at step 7, both steps 5 and 6 admit that same failure. Flushing before ready prevents it.</desc>
+  <defs>
+    <pattern id="stripes" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="#ffdcd2"/>
+      <rect width="3" height="8" fill="#ffa998"/>
+    </pattern>
+    <rect id="cell" width="54" height="36" rx="5"/>
+    <g id="row" fill="#d7e6df">
+      <use href="#cell"/>
+      <use href="#cell" x="60"/>
+      <use href="#cell" x="120"/>
+      <use href="#cell" x="180"/>
+      <use href="#cell" x="240"/>
+      <use href="#cell" x="300"/>
+      <use href="#cell" x="360"/>
+      <use href="#cell" x="420"/>
+    </g>
+    <g id="numbers" text-anchor="middle" font-family="monospace" font-weight="bold">
+      <text x="27" y="25">0</text>
+      <text x="87" y="25">1</text>
+      <text x="147" y="25">2</text>
+      <text x="207" y="25">3</text>
+      <text x="267" y="25">4</text>
+      <text x="327" y="25">5</text>
+      <text x="387" y="25">6</text>
+      <text x="447" y="25">7</text>
+    </g>
+  </defs>
+  <rect width="800" height="412" fill="#edf1ee"/>
+  <g font-family="system-ui, sans-serif" font-size="18" fill="#182a35">
+    <g font-weight="bold" font-size="20">
+      <text x="24" y="35">Source flush</text>
+      <text x="300" y="35">Crash after step</text>
+    </g>
+    <text x="24" y="78">After ready is sent</text>
+    <text x="24" y="122">After the wait ends</text>
+    <text x="24" y="166">After source is read</text>
+    <text x="24" y="210">After manifest is written</text>
+    <text x="24" y="254">After manifest is flushed</text>
+    <path d="M24 278H774" stroke="#afc3bc"/>
+    <text x="24" y="314" fill="#075a68" font-weight="bold">Before ready is sent (fix)</text>
+    <g transform="translate(300 54)">
+      <use href="#row"/>
+      <use href="#row" y="44"/>
+      <use href="#row" y="88"/>
+      <use href="#row" y="132"/>
+      <use href="#row" y="176"/>
+      <use href="#row" y="236"/>
+      <g fill="url(#stripes)">
+        <use href="#cell" x="300" y="132"/>
+        <use href="#cell" x="300" y="176"/>
+        <use href="#cell" x="360" y="176"/>
+      </g>
+      <use href="#numbers"/>
+      <use href="#numbers" y="44"/>
+      <use href="#numbers" y="88"/>
+      <use href="#numbers" y="132"/>
+      <use href="#numbers" y="176"/>
+      <use href="#numbers" y="236"/>
+    </g>
+    <rect y="348" width="800" height="64" fill="#182a35"/>
+    <text x="24" y="387" fill="white" font-size="21" font-weight="bold">3 striped cells, 1 bad recovery</text>
+    <text x="774" y="387" fill="#ffdcd2" font-family="monospace" font-size="20" text-anchor="end">source = 0, manifest = 1</text>
+  </g>
+</svg>

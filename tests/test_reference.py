@@ -46,10 +46,14 @@ class ReferenceTests(unittest.TestCase):
         logger = self.programs["independent_logger"]
         cache = self.programs["self_validating_cache"]
         self.assertEqual(recover(logger, {"source": 0, "log": 1})[1], ())
-        recovered, violations = recover(cache, {"source": 0, "manifest": 1})
-        self.assertIsNone(recovered["manifest"])
-        self.assertEqual(violations, ())
-        self.assertEqual(explore(cache)["unique_violating_observations"], 0)
+        raw = {"source": 0, "manifest": 1}
+        discarded = {"source": 0, "manifest": None}
+        self.assertEqual(recover(self.programs["publish_before_flush"], raw), (raw, ("manifest<=source",)))
+        self.assertEqual(recover(cache, raw), (discarded, ()))
+        for policy in ("cartesian", "extrema"):
+            result = explore(cache, crash_policy=policy)
+            self.assertIn({"records": discarded, "violations": []}, result["recovery_outcomes"])
+            self.assertEqual(result["unique_violating_observations"], 0)
 
     def test_ordinary_missing_flush_does_not_require_rescheduling(self):
         result = explore(self.programs["single_process_missing_flush"], scheduling="seed")
@@ -78,6 +82,20 @@ class ReferenceTests(unittest.TestCase):
         self.assertGreater(reduced["unique_violating_observations"], 0)
         self.assertEqual(reduced["first_witness"]["disk"]["source"], 1)
         self.assertEqual(full["no_crash_violations"], 0)
+
+    def test_extrema_preserves_existence_not_every_violating_pair(self):
+        writes = (I("write", "manifest", 1), I("write", "manifest", 2),
+                  I("write", "source", 0), I("write", "source", 2))
+        program = Program("two_bad_pairs", (("source", 2), ("manifest", 0)),
+                          (writes,), (Claim("source", "manifest"),))
+
+        def bad_pairs(policy):
+            result = explore(program, crash_policy=policy)
+            return {(outcome["records"]["source"], outcome["records"]["manifest"])
+                    for outcome in result["recovery_outcomes"] if outcome["violations"]}
+
+        self.assertEqual(bad_pairs("cartesian"), {(0, 1), (0, 2)})
+        self.assertEqual(bad_pairs("extrema"), {(0, 2)})
 
     def test_bound_and_resource_cap_cannot_masquerade_as_unbounded_proof(self):
         program = self.programs["publish_before_flush"]

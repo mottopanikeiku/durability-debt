@@ -18,10 +18,16 @@ class EmbeddedDataParser(HTMLParser):
         super().__init__()
         self.in_data = False
         self.chunks = []
+        self.step = None
+        self.step_targets = []
 
     def handle_starttag(self, tag, attrs):
         if tag == "script" and dict(attrs).get("id") == "scenario-data":
             self.in_data = True
+        elif tag == "details":
+            self.step = dict(attrs).get("id")
+        elif tag == "summary":
+            self.step_targets.append((self.step, dict(attrs).get("id")))
 
     def handle_data(self, data):
         if self.in_data:
@@ -30,6 +36,8 @@ class EmbeddedDataParser(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "script":
             self.in_data = False
+        elif tag == "details":
+            self.step = None
 
 
 class SiteTests(unittest.TestCase):
@@ -40,7 +48,7 @@ class SiteTests(unittest.TestCase):
 
     def test_every_boundary_and_crash_image_comes_from_the_model(self):
         for scenario in self.data["scenarios"]:
-            program = self.programs[scenario["id"]]
+            program = self.programs[scenario["program"]]
             state = initial_state(program)
             self.assertEqual(len(scenario["checkpoints"]), len(scenario["actors"]) + 1)
             for boundary, point in enumerate(scenario["checkpoints"]):
@@ -67,20 +75,37 @@ class SiteTests(unittest.TestCase):
                     state = step(program, state, actor)
             self.assertEqual(state.pc, tuple(len(actor) for actor in program.actors))
 
+    def test_map_covers_all_schedules_and_identifies_the_first_unsafe_copy(self):
+        scenarios = self.data["scenarios"]
+        for name in ("publish_before_flush", "flush_before_publish"):
+            traces = [trace for trace in scenarios if trace["program"] == name]
+            result = explore(self.programs[name])
+            self.assertEqual(len({tuple(trace["actors"]) for trace in traces}),
+                             result["complete_schedules"])
+            # Joint exploration checks a shared prefix only once.
+            prefixes = {tuple(trace["actors"][:p["boundary"]]): len(p["crash_images"])
+                        for trace in traces for p in trace["checkpoints"]}
+            self.assertEqual(sum(prefixes.values()), result["crash_evaluations"])
+        self.assertEqual({s["id"]: s["failure_boundaries"] for s in scenarios}, {
+            "publish-3": [], "publish-4": [], "publish-5": [], "publish-6": [5],
+            "publish-7": [5, 6], "fix-2": [],
+        })
+
     def test_focused_unsafe_crash_is_a_replayable_flushed_manifest(self):
-        unsafe = self.data["scenarios"][0]
+        unsafe = next(s for s in self.data["scenarios"] if s["id"] == "publish-7")
         point = unsafe["checkpoints"][unsafe["focus_boundary"]]
         self.assertEqual(point["event"]["instruction"],
                          {"kind": "flush", "target": "manifest", "value": None})
         self.assertEqual(point["forced"], {"source": 0, "manifest": 1})
         image = next(image for image in point["crash_images"] if image["violations"])
         self.assertEqual(image["disk"], {"source": 0, "manifest": 1})
-        witness = explore(self.programs[unsafe["id"]])["first_witness"]
+        program = self.programs[unsafe["program"]]
+        witness = explore(program)["first_witness"]
         witness = {**witness, **image, "actors": unsafe["actors"][:point["boundary"]]}
-        self.assertTrue(replay_witness(self.programs[unsafe["id"]], witness)["verified"])
+        self.assertTrue(replay_witness(program, witness)["verified"])
 
     def test_fixed_trace_and_both_terminal_states_recover(self):
-        fixed = self.data["scenarios"][1]
+        fixed = next(s for s in self.data["scenarios"] if s["program"] == "flush_before_publish")
         self.assertTrue(all(not image["violations"] for point in fixed["checkpoints"]
                             for image in point["crash_images"]))
         for scenario in self.data["scenarios"]:
@@ -113,9 +138,10 @@ class SiteTests(unittest.TestCase):
             self.assertEqual(json.loads("".join(parser.chunks)), self.data)
             self.assertEqual(json.loads((first / "scenario.json").read_text()), self.data)
             self.assertIn("Consumer: flush manifest", page)
-            self.assertIn("Violates manifest&lt;=source", page)
-            self.assertEqual(page.count("<details>"), sum(len(scenario["checkpoints"])
-                                                         for scenario in self.data["scenarios"]))
+            self.assertIn("1 &gt; 0", page)
+            steps = [f'{scenario["id"]}-{point["boundary"]}' for scenario in self.data["scenarios"]
+                     for point in scenario["checkpoints"]]
+            self.assertCountEqual(parser.step_targets, [(step, f"table-{step}") for step in steps])
             self.assertNotIn("${", page)
             self.assertNotIn(str(ROOT), page)
 

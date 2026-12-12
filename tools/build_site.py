@@ -49,63 +49,74 @@ def checkpoints(program, actors):
     return result
 
 
+def scenario(program, trace, fixed=False):
+    points = checkpoints(program, trace)
+    flushes = {p["event"]["instruction"]["target"]: p["boundary"] for p in points
+               if p["event"] and p["event"]["instruction"]["kind"] == "flush"}
+    source = flushes["source"]
+    failures = [p["boundary"] for p in points if any(i["violations"] for i in p["crash_images"])]
+    prior = points[source - 1]["event"]["instruction"]["kind"]
+    label = "Before ready is sent (fix)" if fixed else {
+        "signal": "After ready is sent",
+        "wait": "After the wait ends",
+        "read": "After source is read",
+        "copy": "After manifest is written",
+        "flush": "After manifest is flushed",
+    }[prior]
+    return {
+        "id": f'{"fix" if fixed else "publish"}-{source}', "program": program.name,
+        "title": label, "actors": trace, "claims": [asdict(claim) for claim in program.claims],
+        "focus_boundary": failures[-1] if failures else flushes["manifest"],
+        "failure_boundaries": failures, "checkpoints": points,
+    }
+
+
 def scenario_data():
     programs = {program.name: program for program in cases()}
     unsafe = programs["publish_before_flush"]
-    unsafe_result = explore(unsafe)
-    witness = unsafe_result["first_witness"]
-    # As in tools/demo.py, extend the first counterexample through the
-    # consumer's flush. Replay checks the image and scheduling bound.
-    actors = witness["actors"] + [1]
-    replay_witness(unsafe, {**witness, "actors": actors})
-    state = initial_state(unsafe)
-    for actor in actors:
-        state = step(unsafe, state, actor)
-    while enabled(unsafe, state):
-        actor = enabled(unsafe, state)[0]
-        actors.append(actor)
-        state = step(unsafe, state, actor)
+    fixed = programs["flush_before_publish"]
+    unsafe_result, fixed_result = explore(unsafe), explore(fixed)
 
-    scenarios = []
-    for name, title, trace in (
-        ("publish_before_flush", "Publish before flushing", actors),
-        ("flush_before_publish", "Flush before publishing", None),
-    ):
-        program = programs[name]
-        exploration = unsafe_result if name == unsafe.name else explore(program)
-        trace = trace if trace is not None else exploration["seed_or_first_complete_schedule"]
-        points = checkpoints(program, trace)
-        focus = next(point["boundary"] for point in points
-                     if point["event"] and point["event"]["instruction"]["kind"] == "flush"
-                     and point["event"]["instruction"]["target"] == "manifest")
-        scenarios.append({"id": name, "title": title, "actors": trace,
-                          "claims": [asdict(claim) for claim in program.claims],
-                          "focus_boundary": focus, "checkpoints": points})
+    # Only the source flush can move: the consumer blocks until ready, then
+    # executes in program order. Replay each insertion through the model.
+    consumer = [1] * len(unsafe.actors[1])
+    scenarios = [scenario(unsafe, [0, 0, *consumer[:i], 0, *consumer[i:]])
+                 for i in range(len(consumer) + 1)]
+    if len(scenarios) != unsafe_result["complete_schedules"] or fixed_result["complete_schedules"] != 1:
+        raise ValueError("teaching traces do not cover the bounded schedules")
+    witness = unsafe_result["first_witness"]
+    example = scenarios[-1]
+    replay_witness(unsafe, {**witness, "actors": example["actors"][:example["focus_boundary"]]})
+    scenarios.append(scenario(fixed, fixed_result["seed_or_first_complete_schedule"], fixed=True))
 
     comparisons = []
-    for program, label, options in (
-        (unsafe, "Publish first / producer-first trace", {"scheduling": "seed"}),
-        (unsafe, "Publish first / consumer-first trace", {"scheduling": "seed", "seed_order": "consumer_first"}),
-        (unsafe, "Publish first / joint exploration", {}),
-        (programs["flush_before_publish"], "Flush first / joint exploration", {}),
+    for label, result in (
+        ("Publish first / producer-first trace", explore(unsafe, scheduling="seed")),
+        ("Publish first / consumer-first trace", explore(unsafe, scheduling="seed", seed_order="consumer_first")),
+        ("Publish first / joint exploration", unsafe_result),
+        ("Flush first / joint exploration", fixed_result),
     ):
-        result = explore(program, **options)
         comparisons.append({"label": label, **{key: result[key] for key in (
             "complete_schedules", "crash_evaluations", "unique_violating_observations")}})
-    return {"schema": "durability-debt-teaching/1", "max_preemptions": unsafe_result["max_preemptions"],
+    return {"schema": "durability-debt-teaching/2", "max_preemptions": unsafe_result["max_preemptions"],
             "source_sha256": {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                               for path in (ROOT / "durability_debt/cases.py", ROOT / "durability_debt/model.py",
                                            ROOT / "durability_debt/explore.py")},
-            "scenarios": scenarios, "comparisons": comparisons}
+            "default_scenario": example["id"], "scenarios": scenarios, "comparisons": comparisons}
 
 
 def event_label(event):
     if event is None:
         return "Initial state"
     instruction = event["instruction"]
-    operand = "" if instruction["value"] is None else f" {instruction['value']}"
     actor = "Producer" if event["actor"] == 0 else "Consumer"
-    return f"{actor}: {instruction['kind']} {instruction['target']}{operand}"
+    kind, target, value = instruction["kind"], instruction["target"], instruction["value"]
+    if kind == "read":
+        return f"{actor}: read {target} → {value}"
+    if kind == "copy":
+        return f"{actor}: copy {value} → {target}"
+    operand = "" if value is None else f" = {value}"
+    return f"{actor}: {kind} {target}{operand}"
 
 
 def render_image_rows(images):
@@ -113,10 +124,28 @@ def render_image_rows(images):
     for image in images:
         disk = image["disk"]
         violations = image["violations"]
-        outcome = "Violates " + ", ".join(violations) if violations else "Recovers: rule holds"
+        outcome = f'Fails: {disk["manifest"]} > {disk["source"]}' if violations else "Recovers"
         style = "bad" if violations else "good"
         rows.append(f'<tr class="{style}"><td>{disk["source"]}</td><td>{disk["manifest"]}</td>'
                     f'<td>{escape(outcome)}</td></tr>')
+    return "".join(rows)
+
+
+def schedule_map(data):
+    """Each cell links to the same boundary in the plain HTML lesson."""
+    rows = []
+    for trace in data["scenarios"]:
+        cells = []
+        for point in trace["checkpoints"]:
+            n = point["boundary"]
+            bad = n in trace["failure_boundaries"]
+            status = "failure possible" if bad else "all images recover"
+            event = event_label(point["event"])
+            label = escape(f'{trace["title"]}, step {n}. {event}: {status}')
+            cells.append(f'<a class="{"risk" if bad else "clear"}" href="#{trace["id"]}-{n}" '
+                         f'data-event="{escape(event)}" title="{label}" aria-label="{label}">{n}</a>')
+        rows.append(f'<div class="schedule" data-schedule="{trace["id"]}">'
+                    f'<span>{escape(trace["title"])}</span>{"".join(cells)}</div>')
     return "".join(rows)
 
 
@@ -126,11 +155,15 @@ def static_content(data):
     for scenario in data["scenarios"]:
         points = []
         for point in scenario["checkpoints"]:
-            points.append(f'<details><summary>{point["boundary"]}. {escape(event_label(point["event"]))}</summary>'
-                          '<table><caption>Every allowed crash image at this boundary</caption>'
-                          '<thead><tr><th>Source on disk</th><th>Manifest on disk</th><th>Recovery</th></tr></thead>'
+            n = point["boundary"]
+            warning = ' <strong class="bad">Failure possible</strong>' if n in scenario["failure_boundaries"] else ""
+            fragment = f'{scenario["id"]}-{n}'
+            points.append(f'<details id="{fragment}"><summary id="table-{fragment}">'
+                          f'{n}. {escape(event_label(point["event"]))}{warning}</summary>'
+                          '<table><caption>Possible disk states at this step</caption>'
+                          '<thead><tr><th>Source</th><th>Manifest</th><th>Recovery</th></tr></thead>'
                           f'<tbody>{render_image_rows(point["crash_images"])}</tbody></table></details>')
-        sections.append(f'<section><h3>{escape(scenario["title"])}</h3>{"".join(points)}</section>')
+        sections.append(f'<section><h3>Source flush: {escape(scenario["title"])}</h3>{"".join(points)}</section>')
     return "".join(sections)
 
 
@@ -154,7 +187,7 @@ def build(output):
     embedded = json.dumps(data, sort_keys=True).replace("<", "\\u003c")
     template = Template((ROOT / "site/index.html").read_text(encoding="utf-8"))
     page = template.substitute(data=embedded, static_content=static_content(data),
-                               comparisons=comparison_rows(data))
+                               schedule_map=schedule_map(data), comparisons=comparison_rows(data))
     (output / "index.html").write_text(page, encoding="utf-8")
 
 
